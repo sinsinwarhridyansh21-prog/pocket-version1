@@ -1,0 +1,161 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Pocket Vision</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#eaf6ff;font-family:system-ui,sans-serif}
+#menu{height:100%;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:14px;padding:0 8vw}
+h1{margin:0;font-size:2.4rem;font-weight:300}
+p{margin:0;max-width:34em;line-height:1.5;color:#9fb8c8}
+button{font:inherit;padding:14px 24px;border-radius:40px;border:1px solid #7fe3ff;background:#7fe3ff;color:#00131c}
+button.alt{background:none;color:#7fe3ff}
+canvas{display:none;width:100vw;height:100vh;height:100dvh;touch-action:none}
+</style>
+</head>
+<body>
+<div id="menu">
+  <h1>Pocket Vision</h1>
+  <p>Turn your phone sideways, start, then put it in your headset. Pinch your thumb and first finger to press a button.</p>
+  <button id="vr">Start in headset</button>
+  <button id="flat" class="alt">Try without headset</button>
+  <p id="msg" role="status"></p>
+</div>
+<canvas id="c"></canvas>
+<video id="v" playsinline muted hidden></video>
+
+<script type="module">
+const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const $ = id => document.getElementById(id);
+const c = $('c'), g = c.getContext('2d'), v = $('v'), msg = $('msg');
+const eye = document.createElement('canvas'), e = eye.getContext('2d');
+const APPS = ['Beach', 'Hologram', 'Reactor', 'Clock'];
+const on = {Beach:false, Hologram:false, Reactor:false, Clock:false};
+let tracker, stereo = true, hands = [], wasPinched = [], last = -1, buttons = [];
+
+async function start(headset) {
+  stereo = headset;
+  try {
+    msg.textContent = 'Opening camera…';
+    try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch {}
+    v.srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment', width:{ideal:1280}, height:{ideal:720}}});
+    await v.play();
+    msg.textContent = 'Loading hand tracking…';
+    const {FilesetResolver, HandLandmarker} = await import(CDN + '/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks(CDN + '/wasm');
+    tracker = await HandLandmarker.createFromOptions(files, {baseOptions:{modelAssetPath:MODEL, delegate:'GPU'}, runningMode:'VIDEO', numHands:2});
+    try { await navigator.wakeLock.request('screen'); } catch {}
+    $('menu').style.display = 'none'; c.style.display = 'block';
+    requestAnimationFrame(frame);
+  } catch (err) {
+    msg.textContent = 'Could not start: ' + err.message + '. Open this page over https and allow the camera.';
+  }
+}
+$('vr').onclick = () => start(true);
+$('flat').onclick = () => start(false);
+
+function frame(t) {
+  requestAnimationFrame(frame);
+  const W = c.width = innerWidth * Math.min(devicePixelRatio, 2);
+  const H = c.height = innerHeight * Math.min(devicePixelRatio, 2);
+  const w = eye.width = stereo ? W / 2 : W, h = eye.height = H;
+  if (!v.videoWidth) return;
+
+  const s = Math.max(w / v.videoWidth, h / v.videoHeight);
+  const dw = v.videoWidth * s, dh = v.videoHeight * s, dx = (w - dw) / 2, dy = (h - dh) / 2;
+  e.drawImage(v, dx, dy, dw, dh);
+  if (v.currentTime !== last) {
+    last = v.currentTime;
+    hands = tracker.detectForVideo(v, t).landmarks;
+  }
+  const pts = hands.map(hand => hand.map(p => ({x:dx + p.x * dw, y:dy + p.y * dh})));
+  const u = Math.min(w, h) / 100;
+
+  if (on.Beach) beach(w, h, u, t);
+  if (on.Hologram) globe(w / 2, h * .46, 22 * u, t);
+  if (on.Clock) label(new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}), w / 2, h * .14, 9 * u);
+  dock(w, h, u);
+  pts.forEach((p, i) => hand(p, i, u, t));
+  wasPinched.length = pts.length;
+
+  g.drawImage(eye, 0, 0);
+  if (stereo) { g.drawImage(eye, w, 0); g.fillStyle = '#000'; g.fillRect(w - 3, 0, 6, H); }
+}
+
+function label(text, x, y, size) {
+  e.font = `300 ${size}px system-ui`; e.textAlign = 'center'; e.textBaseline = 'middle';
+  e.fillStyle = '#fff'; e.shadowColor = '#000'; e.shadowBlur = size / 3;
+  e.fillText(text, x, y); e.shadowBlur = 0;
+}
+
+function dock(w, h, u) {
+  const bw = Math.min(21 * u, w / 4.6), bh = 12 * u, gap = 2 * u;
+  let x = (w - APPS.length * (bw + gap) + gap) / 2;
+  buttons = APPS.map(name => {
+    const b = {name, x, y:h * .7, w:bw, h:bh}; x += bw + gap;
+    e.beginPath(); e.roundRect(b.x, b.y, bw, bh, bh / 2);
+    e.fillStyle = on[name] ? 'rgba(127,227,255,.75)' : 'rgba(10,30,45,.55)'; e.fill();
+    e.strokeStyle = '#bdefff'; e.lineWidth = u * .3; e.stroke();
+    label(name, b.x + bw / 2, b.y + bh / 2, 4 * u);
+    return b;
+  });
+}
+
+function hand(p, i, u, t) {
+  const d = (a, b) => Math.hypot(p[a].x - p[b].x, p[a].y - p[b].y);
+  const ratio = d(4, 8) / d(0, 9);
+  const pinched = ratio < (wasPinched[i] ? .45 : .3);
+  const x = (p[4].x + p[8].x) / 2, y = (p[4].y + p[8].y) / 2;
+  if (pinched && !wasPinched[i]) {
+    const b = buttons.find(b => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h);
+    if (b) { on[b.name] = !on[b.name]; navigator.vibrate?.(30); }
+  }
+  wasPinched[i] = pinched;
+  e.fillStyle = '#7fe3ff';
+  [4, 8].forEach(n => { e.beginPath(); e.arc(p[n].x, p[n].y, u, 0, 7); e.fill(); });
+  e.strokeStyle = '#fff'; e.lineWidth = u * .5;
+  e.beginPath(); e.arc(x, y, pinched ? 1.5 * u : 3.5 * u, 0, 7); e.stroke();
+  if (on.Reactor) reactor((p[0].x + p[5].x + p[17].x) / 3, (p[0].y + p[5].y + p[17].y) / 3, d(0, 9) * .4, t);
+}
+
+function reactor(x, y, r, t) {
+  e.save(); e.translate(x, y); e.rotate(t / 600);
+  e.strokeStyle = '#8ff'; e.shadowColor = '#0ff'; e.shadowBlur = r;
+  [1, .65, .3].forEach(k => { e.lineWidth = r * .08; e.beginPath(); e.arc(0, 0, r * k, 0, 7); e.stroke(); });
+  for (let i = 0; i < 10; i++) { e.rotate(Math.PI / 5); e.fillStyle = '#dff'; e.fillRect(r * .72, -r * .07, r * .2, r * .14); }
+  e.restore();
+}
+
+function globe(x, y, r, t) {
+  e.save(); e.translate(x, y); e.strokeStyle = 'rgba(127,227,255,.85)'; e.lineWidth = r / 70;
+  e.shadowColor = '#0cf'; e.shadowBlur = r / 8;
+  for (let i = 0; i < 8; i++) {
+    const a = t / 1500 + i * Math.PI / 8;
+    e.beginPath(); e.ellipse(0, 0, Math.abs(Math.cos(a)) * r, r, 0, 0, 7); e.stroke();
+  }
+  for (let k = -.66; k < .7; k += .33) {
+    const rr = r * Math.sqrt(1 - k * k);
+    e.beginPath(); e.ellipse(0, k * r, rr, rr * .15, 0, 0, 7); e.stroke();
+  }
+  e.restore();
+}
+
+function beach(w, h, u, t) {
+  const x = w * .12, y = h * .16, bw = w * .76, bh = h * .48;
+  e.save(); e.beginPath(); e.roundRect(x, y, bw, bh, 4 * u); e.clip();
+  const sky = e.createLinearGradient(0, y, 0, y + bh * .55);
+  sky.addColorStop(0, '#2b7fd4'); sky.addColorStop(1, '#ffd9a0');
+  e.fillStyle = sky; e.fillRect(x, y, bw, bh);
+  e.fillStyle = '#fff3b0'; e.beginPath(); e.arc(x + bw * .75, y + bh * .25, 5 * u, 0, 7); e.fill();
+  e.fillStyle = '#137c9b'; e.fillRect(x, y + bh * .52, bw, bh);
+  e.fillStyle = '#e8c78e'; e.beginPath(); e.moveTo(x, y + bh);
+  for (let i = 0; i <= 20; i++) e.lineTo(x + bw * i / 20, y + bh * .76 + Math.sin(i / 2 + t / 700) * 2 * u);
+  e.lineTo(x + bw, y + bh); e.fill();
+  e.restore();
+}
+</script>
+</body>
+</html>
